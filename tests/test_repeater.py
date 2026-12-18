@@ -309,7 +309,7 @@ class WebInterfaceAndLiveConfigTests(unittest.TestCase):
                 # GET dashboard + status + config + frames
                 with urlopen(f"http://127.0.0.1:{port}/", timeout=3) as resp:
                     self.assertEqual(resp.status, 200)
-                    self.assertIn("Busy ReBar Bridge", resp.read().decode("utf-8"))
+                    self.assertIn("BUSY ReBar web GUI", resp.read().decode("utf-8"))
                     self.assertEqual(resp.headers["Server"], "BusyReBar")
                     self.assertEqual(resp.headers["X-Frame-Options"], "DENY")
 

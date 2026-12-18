@@ -35,7 +35,7 @@ DASHBOARD_HTML = """<!doctype html>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Busy ReBar Bridge</title>
+<title>BUSY ReBar web GUI</title>
 <style>
   :root {
     --bg: #0d1117;
@@ -371,13 +371,15 @@ DASHBOARD_HTML = """<!doctype html>
     display: none;
   }
   footer { margin-top: 18px; text-align: center; color: var(--muted); font-size: 0.78rem; }
+  footer a { color: var(--muted); text-decoration: none; }
+  footer a:hover { color: var(--accent); text-decoration: underline; }
 </style>
 </head>
 <body>
 <div class="wrap">
   <header>
     <div class="brand">
-      <h1>Busy ReBar Bridge</h1>
+      <h1>BUSY ReBar web GUI</h1>
       <span class="badge dirty" id="dirty-badge" style="display:none;">Unsaved changes</span>
     </div>
     <div class="header-right">
@@ -760,7 +762,9 @@ DASHBOARD_HTML = """<!doctype html>
   </section>
 
   <footer>
-    Busy ReBar Bridge &bull; Live Pipeline Monitor
+    <a href="https://github.com/izmalk/busyrebar" target="_blank" rel="noopener noreferrer">GitHub</a>
+    &nbsp;|&nbsp;
+    <a href="https://github.com/izmalk/busyrebar/issues/new" target="_blank" rel="noopener noreferrer">Send Feedback</a>
   </footer>
 </div>
 
