@@ -62,9 +62,9 @@ Found at the top of `main.py`:
 * `UDP_PORT`: Port to listen on (Default `4048`).
 * `STATIC_IP` / `SUBNET_MASK` / `GATEWAY` / `DNS_SERVER`: **Crucial for stability.** Static network configuration for the receiver. `STATIC_IP` must match `PANEL_IP` in `repeater.py` (Default `192.168.1.3`). This bypasses router DHCP assignment delays. Alternatively, make sure to setup Static DHCP on your router.
 
-### Linux Bridge Config (`repeater.py`)
+### Linux Bridge Config (`repeater.py` / `.env`)
 
-Found at the top of `repeater.py`:
+Defaults live at the top of `repeater.py` and can be overridden via environment variables or a `.env` file placed next to `repeater.py` (see `.env.example`):
 
 * **Network Setup:**
   * `BUSYBAR_IP` & `BUSYBAR_TOKEN`: The local IP and HTTP API PIN of your source BUSY Bar.
@@ -73,6 +73,14 @@ Found at the top of `repeater.py`:
   * `ENABLE_CROP`: Set to `False` to smoothly scale the full screen. Set to `True` to crop the edges.
   * `CROP_LEFT` / `CROP_RIGHT` / `CROP_TOP` / `CROP_BOTTOM`: If `ENABLE_CROP` is `True`, these define how many pixels to slice inwards from each edge (e.g., `4` on left and right trims a 72px wide image down to 64px).
   * `OFFSET_X` / `OFFSET_Y`: Fine-tune the horizontal and vertical placement of the final image on the 64x32 black canvas.
+* **Brightness Modes:**
+  * `BRIGHTNESS_MODE`: `"manual"` (fixed `MANUAL_BRIGHTNESS`), `"auto"` (follows the BUSY Bar's ambient light sensor via `/api/status/ws` `actual_brightness`), or `"schedule"` (day/evening schedule).
+  * **Auto Sensitivity:** `AUTO_BRIGHTNESS_MIN` / `AUTO_BRIGHTNESS_MAX` set the LED panel's low and high output limits (`0.0`–`1.0`); `AUTO_SENSOR_MIN` / `AUTO_SENSOR_MAX` (`0`–`100`) and `AUTO_BRIGHTNESS_GAMMA` tune how aggressively the panel responds to sensor changes.
+  * **Off Schedule (all modes):** `OFF_SCHEDULE_ENABLED`, `OFF_START_HOUR`, and `OFF_END_HOUR` turn the panel fully off during quiet/overnight hours—even in `auto` and `manual` modes.
+* **Read-Only Web Dashboard:**
+  * `WEB_ENABLED` (`True`), `WEB_HOST` (`0.0.0.0`), `WEB_PORT` (`8080`), `PANEL_PING_INTERVAL` (`10`s).
+  * Open `http://<server>:8080` to view LED controller reachability (ICMP ping + UDP stats), BUSY Bar connection status, a live LED matrix visualization (`Panel Output`, `Full-Brightness Preview`, and `Busy Bar Source`), brightness telemetry, and read-only configuration (API PIN masked).
+  * Exposes JSON `/api/status` and binary `/api/frame.rgb?mode=panel|preview|source`.
 
 ## 🔄 Autostart & Updating
 
