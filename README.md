@@ -73,3 +73,68 @@ Found at the top of `repeater.py`:
   * `ENABLE_CROP`: Set to `False` to smoothly scale the full screen. Set to `True` to crop the edges.
   * `CROP_LEFT` / `CROP_RIGHT` / `CROP_TOP` / `CROP_BOTTOM`: If `ENABLE_CROP` is `True`, these define how many pixels to slice inwards from each edge (e.g., `4` on left and right trims a 72px wide image down to 64px).
   * `OFFSET_X` / `OFFSET_Y`: Fine-tune the horizontal and vertical placement of the final image on the 64x32 black canvas.
+
+## 🔄 Autostart & Updating
+
+### Autostart the Bridge on Linux (`systemd --user`)
+
+1. Create a virtual environment and install dependencies:
+   ```bash
+   python3 -m venv ~/busybar-repeater
+   ~/busybar-repeater/bin/pip install Pillow busylib
+   cp repeater.py ~/busybar-repeater/repeater.py
+   ```
+2. Create `~/.config/systemd/user/busybar-repeater.service`:
+   ```ini
+   [Unit]
+   Description=Busy Bar LED Panel Repeater Bridge
+   After=network-online.target
+   Wants=network-online.target
+
+   [Service]
+   Type=simple
+   WorkingDirectory=%h/busybar-repeater
+   Environment=TZ=<Your/Timezone>
+   Environment=PYTHONUNBUFFERED=1
+   ExecStart=%h/busybar-repeater/bin/python3 %h/busybar-repeater/repeater.py
+   Restart=always
+   RestartSec=5
+
+   [Install]
+   WantedBy=default.target
+   ```
+3. Enable, start, and allow boot autostart without an active login:
+   ```bash
+   systemctl --user daemon-reload
+   systemctl --user enable --now busybar-repeater.service
+   loginctl enable-linger "$USER"
+   ```
+
+> Moving the bridge to a different Linux host requires no changes on the LED controller—it listens on `0.0.0.0:4048` and accepts frames from any sender on the LAN.
+
+### Updating the Server Bridge (`repeater.py`)
+
+1. Edit `repeater.py` (keeping your local IPs and API PIN intact).
+2. Deploy to the server:
+   ```bash
+   scp repeater.py <server>:~/busybar-repeater/repeater.py
+   ```
+3. *(If dependencies changed)* Install new packages into the venv:
+   ```bash
+   ssh <server> '~/busybar-repeater/bin/pip install <package>'
+   ```
+4. Restart the service and check logs:
+   ```bash
+   ssh <server> 'systemctl --user restart busybar-repeater.service && journalctl --user -u busybar-repeater.service -n 20'
+   ```
+
+### Updating the LED Controller (`main.py` / Firmware)
+
+1. Unplug the 5V/3A power supply and connect the Interstate 75 W over USB-C.
+2. Upload the updated `main.py` (keeping your local Wi-Fi credentials and static IP):
+   * **Thonny:** Open `main.py` → **File → Save copy → MicroPython device → `main.py`**, then soft-reboot (`Ctrl+D`).
+   * **CLI (`mpremote`):**
+     ```bash
+     mpremote connect auto fs cp main.py :main.py + reset
+     ```
+3. Disconnect USB and reconnect the 5V/3A power supply.
