@@ -37,6 +37,12 @@ Because 72 pixels are too wide to fit onto a 64-pixel display, `repeater.py` off
 1. **Full-Width Bilinear Scaling (Default):** Smoothly resizes the entire 72x16 image down to 64x14. It uses bilinear interpolation to ensure the thin vertical strokes of countdown numbers don't get distorted or dropped. Works OK-ish.
 2. **Inward Cropping:** Trims the left/right edges off the original image to make it fit, keeping the center pixels exactly 1-to-1.
 
+## 🖥️ Web Monitor
+
+`repeater.py` serves a built-in, read-only dashboard at `http://<server>:8080` showing a live LED matrix preview, LED panel and BUSY Bar connection health, brightness telemetry, and active configuration (restricted to LAN subnets by default, with the API PIN hidden).
+
+![Busy ReBar Web Dashboard](images/web_dashboard.png)
+
 ## 🚀 Quick Start
 
 ### 1. The Receiver (LED Panel)
