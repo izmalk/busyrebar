@@ -1,4 +1,6 @@
 .env
+config.yaml
+.config.*.yaml.tmp
 __pycache__/
 *.py[cod]
 .venv/

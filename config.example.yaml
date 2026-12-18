@@ -1,0 +1,47 @@
+# Copy to config.yaml alongside repeater.py (safe to share; keep secrets in .env).
+network:
+  busybar_ip: 192.168.1.2
+  panel_ip: 192.168.1.3
+  panel_port: 4048
+  poll_interval: 0.25
+  dry_run: false
+
+layout:
+  enable_crop: true
+  crop_left: 3
+  crop_right: 5
+  crop_top: 0
+  crop_bottom: 0
+  target_w: 64
+  target_h: 28
+  offset_x: 0
+  offset_y: 2
+
+brightness:
+  mode: auto            # manual | auto | schedule
+  manual: 0.7           # Fixed brightness in manual mode; fallback in auto mode
+  auto:
+    min: 0.15           # Panel low output limit (0.0..1.0)
+    max: 0.85           # Panel high output limit (0.0..1.0)
+    sensor_min: 0       # Busy Bar sensor value mapped to min (0..100)
+    sensor_max: 100     # Busy Bar sensor value mapped to max (0..100)
+    gamma: 1.0          # <1.0 brighter in dim light, >1.0 dimmer, 1.0 linear
+  off_schedule:
+    enabled: true       # Turns panel fully off overnight across all modes
+    start_hour: 2
+    end_hour: 8
+  schedule:             # Only used when mode == schedule
+    evening_start_hour: 23
+    evening_brightness: 0.4
+    day_brightness: 0.7
+
+web:
+  enabled: true                 # false disables the entire web interface
+  allow_config_edits: true      # false makes the dashboard strictly read-only
+  auth_scope: none              # none | write (protect saves only) | all (protect entire UI)
+  host: 0.0.0.0
+  port: 8080
+  allowed_subnets:
+    - 127.0.0.0/8
+    - 192.168.0.0/16
+  panel_ping_interval: 10.0
