@@ -78,7 +78,8 @@ Defaults live at the top of `repeater.py` and can be overridden via environment 
   * **Auto Sensitivity:** `AUTO_BRIGHTNESS_MIN` / `AUTO_BRIGHTNESS_MAX` set the LED panel's low and high output limits (`0.0`–`1.0`); `AUTO_SENSOR_MIN` / `AUTO_SENSOR_MAX` (`0`–`100`) and `AUTO_BRIGHTNESS_GAMMA` tune how aggressively the panel responds to sensor changes.
   * **Off Schedule (all modes):** `OFF_SCHEDULE_ENABLED`, `OFF_START_HOUR`, and `OFF_END_HOUR` turn the panel fully off during quiet/overnight hours—even in `auto` and `manual` modes.
 * **Read-Only Web Dashboard:**
-  * `WEB_ENABLED` (`True`), `WEB_HOST` (`0.0.0.0`), `WEB_PORT` (`8080`), `PANEL_PING_INTERVAL` (`10`s).
+  * `WEB_ENABLED` (`True`), `WEB_HOST` (`0.0.0.0` or your server's LAN IP), `WEB_PORT` (`8080`), `PANEL_PING_INTERVAL` (`10`s).
+  * **LAN Security:** `WEB_ALLOWED_SUBNETS` restricts access by CIDR (private/LAN subnets only by default); optional HTTP Basic Auth via `WEB_USERNAME` & `WEB_PASSWORD`; responses include CSP/`X-Frame-Options`/`nosniff` headers and redact the API PIN from status/errors. If `ufw` is enabled on the server, scope the firewall rule to your LAN subnet (e.g., `sudo ufw allow from <LAN_CIDR> to any port 8080 proto tcp`).
   * Open `http://<server>:8080` to view LED controller reachability (ICMP ping + UDP stats), BUSY Bar connection status, a live LED matrix visualization (`Panel Output`, `Full-Brightness Preview`, and `Busy Bar Source`), brightness telemetry, and read-only configuration (API PIN masked).
   * Exposes JSON `/api/status` and binary `/api/frame.rgb?mode=panel|preview|source`.
 

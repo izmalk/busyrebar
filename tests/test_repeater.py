@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import json
 import os
 from pathlib import Path
@@ -8,7 +9,7 @@ import threading
 import unittest
 from unittest import mock
 from urllib.error import HTTPError
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 from PIL import Image
 
@@ -265,6 +266,67 @@ class WebInterfaceTests(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+    def test_security_headers_ip_allowlist_basic_auth_and_redaction(self) -> None:
+        self.assertTrue(repeater.is_client_ip_allowed("192.168.1.42", ("192.168.1.0/24",)))
+        self.assertTrue(repeater.is_client_ip_allowed("::ffff:192.168.1.42", ("192.168.1.0/24",)))
+        self.assertFalse(repeater.is_client_ip_allowed("8.8.8.8", ("192.168.1.0/24", "127.0.0.1/32")))
+        self.assertFalse(repeater.is_client_ip_allowed("127.0.0.1", ()))
+
+        # Verify token redaction in error telemetry
+        cfg_blocked = repeater.Config(
+            busybar_token="topsecret99",
+            web_allowed_subnets=("192.168.99.0/24",),
+        )
+        state_blocked = repeater.BridgeState(cfg_blocked)
+        state_blocked.record_ws_status(False, "ws://192.0.2.1/api/status/ws?x-api-token=topsecret99 failed")
+        self.assertNotIn("topsecret99", json.dumps(state_blocked.to_status_dict()))
+        self.assertIn("[REDACTED]", state_blocked.to_status_dict()["busybar"]["ws_error"])
+
+        # Disallowed client IP -> 403 Forbidden
+        srv_blocked = repeater.create_web_server(state_blocked, "127.0.0.1", 0)
+        port_b = srv_blocked.server_address[1]
+        threading.Thread(target=srv_blocked.serve_forever, daemon=True).start()
+        try:
+            with self.assertRaises(HTTPError) as ctx:
+                urlopen(f"http://127.0.0.1:{port_b}/api/status", timeout=3)
+            self.assertEqual(ctx.exception.code, 403)
+        finally:
+            srv_blocked.shutdown()
+            srv_blocked.server_close()
+
+        # Basic Auth enabled + security headers
+        cfg_auth = repeater.Config(
+            web_allowed_subnets=("127.0.0.1/32",),
+            web_username="admin",
+            web_password="pw!",
+        )
+        state_auth = repeater.BridgeState(cfg_auth)
+        srv_auth = repeater.create_web_server(state_auth, "127.0.0.1", 0)
+        port_a = srv_auth.server_address[1]
+        threading.Thread(target=srv_auth.serve_forever, daemon=True).start()
+        try:
+            with self.assertRaises(HTTPError) as ctx:
+                urlopen(f"http://127.0.0.1:{port_a}/api/status", timeout=3)
+            self.assertEqual(ctx.exception.code, 401)
+
+            creds = base64.b64encode(b"admin:pw!").decode("ascii")
+            req = Request(
+                f"http://127.0.0.1:{port_a}/api/status",
+                headers={"Authorization": f"Basic {creds}"},
+            )
+            with urlopen(req, timeout=3) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertEqual(resp.headers["X-Content-Type-Options"], "nosniff")
+                self.assertEqual(resp.headers["X-Frame-Options"], "DENY")
+                self.assertIn("frame-ancestors 'none'", resp.headers["Content-Security-Policy"])
+                self.assertEqual(resp.headers["Server"], "BusyReBar")
+                body = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(body["settings"]["web"]["basic_auth"], "enabled")
+                self.assertNotIn("pw!", json.dumps(body))
+        finally:
+            srv_auth.shutdown()
+            srv_auth.server_close()
 
 
 if __name__ == "__main__":

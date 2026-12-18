@@ -1,23 +1,26 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
+import ipaddress
 import json
 import os
 from pathlib import Path
 import re
+import secrets
 import signal
 import socket
 import subprocess
 import threading
 import time
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 from PIL import Image
 
@@ -76,6 +79,12 @@ DAY_BRIGHTNESS = 0.7
 WEB_ENABLED = True
 WEB_HOST = "0.0.0.0"
 WEB_PORT = 8080
+WEB_ALLOWED_SUBNETS = (
+    "127.0.0.0/8,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,"
+    "::1/128,fe80::/10,fc00::/7"
+)
+WEB_USERNAME = ""               # Optional HTTP Basic Auth username (leave empty to disable)
+WEB_PASSWORD = ""               # Optional HTTP Basic Auth password (leave empty to disable)
 PANEL_PING_INTERVAL = 10.0      # Seconds between ICMP health checks to PANEL_IP
 DRY_RUN = False                 # True = do not send UDP packets (useful for testing)
 # --------------------------------------------------------------------------
@@ -87,6 +96,53 @@ _BLANK_SOURCE_BYTES = bytes(SOURCE_W * SOURCE_H * 3)
 
 def clamp(value: float, low: float, high: float) -> float:
     return max(low, min(high, value))
+
+
+def parse_allowed_subnets(raw: str) -> tuple[str, ...]:
+    """Validate and normalize comma-separated CIDR ranges (or single IPs)."""
+    nets: list[str] = []
+    for entry in raw.split(","):
+        item = entry.strip()
+        if not item:
+            continue
+        net = ipaddress.ip_network(item, strict=False)
+        nets.append(str(net))
+    return tuple(nets)
+
+
+def is_client_ip_allowed(client_ip: str, allowed_subnets: tuple[str, ...]) -> bool:
+    """Return True if client_ip falls inside any configured CIDR subnet."""
+    if not allowed_subnets:
+        return False
+    try:
+        addr = ipaddress.ip_address(client_ip)
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    for cidr in allowed_subnets:
+        try:
+            net = ipaddress.ip_network(cidr, strict=False)
+        except ValueError:
+            continue
+        if addr.version == net.version and addr in net:
+            return True
+    return False
+
+
+def redact_secrets(text: str | None, *secret_values: str) -> str | None:
+    """Remove any configured secret values (plain or URL-encoded) from diagnostic messages."""
+    if text is None:
+        return None
+    sanitized = text
+    for secret in secret_values:
+        if not secret or secret == "<YOUR_BUSYBAR_PIN>":
+            continue
+        sanitized = sanitized.replace(secret, "[REDACTED]")
+        encoded = quote(secret, safe="")
+        if encoded and encoded != secret:
+            sanitized = sanitized.replace(encoded, "[REDACTED]")
+    return sanitized
 
 
 def load_dotenv_file(path: Path) -> dict[str, str]:
@@ -172,6 +228,11 @@ class Config:
     web_enabled: bool = WEB_ENABLED
     web_host: str = WEB_HOST
     web_port: int = WEB_PORT
+    web_allowed_subnets: tuple[str, ...] = tuple(
+        s.strip() for s in WEB_ALLOWED_SUBNETS.split(",") if s.strip()
+    )
+    web_username: str = WEB_USERNAME
+    web_password: str = WEB_PASSWORD
     panel_ping_interval: float = PANEL_PING_INTERVAL
     dry_run: bool = DRY_RUN
 
@@ -236,6 +297,11 @@ class Config:
             web_enabled=_env_bool(merged, "WEB_ENABLED", WEB_ENABLED),
             web_host=_env_str(merged, "WEB_HOST", WEB_HOST),
             web_port=_env_int(merged, "WEB_PORT", WEB_PORT),
+            web_allowed_subnets=parse_allowed_subnets(
+                _env_str(merged, "WEB_ALLOWED_SUBNETS", WEB_ALLOWED_SUBNETS)
+            ),
+            web_username=_env_str(merged, "WEB_USERNAME", WEB_USERNAME),
+            web_password=_env_str(merged, "WEB_PASSWORD", WEB_PASSWORD),
             panel_ping_interval=max(
                 2.0, _env_float(merged, "PANEL_PING_INTERVAL", PANEL_PING_INTERVAL)
             ),
@@ -285,6 +351,8 @@ class Config:
                 "enabled": self.web_enabled,
                 "host": self.web_host,
                 "port": self.web_port,
+                "allowed_subnets": ", ".join(self.web_allowed_subnets) or "none",
+                "basic_auth": "enabled" if (self.web_username and self.web_password) else "disabled",
                 "panel_ping_interval_s": self.panel_ping_interval,
             },
         }
@@ -482,9 +550,10 @@ class BridgeState:
                 self.panel_last_udp_at = now
 
     def record_busybar_error(self, message: str) -> None:
+        safe_msg = redact_secrets(message, self.config.busybar_token)
         with self._lock:
             self.busybar_connected = False
-            self.busybar_last_error = message
+            self.busybar_last_error = safe_msg
 
     def record_panel_ping(self, reachable: bool, latency_ms: float | None) -> None:
         now = time.time()
@@ -513,9 +582,10 @@ class BridgeState:
                 self.bar_brightness_mode = mode
 
     def record_ws_status(self, connected: bool, error: str | None = None) -> None:
+        safe_err = redact_secrets(error, self.config.busybar_token)
         with self._lock:
             self.ws_connected = connected
-            self.ws_error = error
+            self.ws_error = safe_err
 
     def get_sensor_brightness(self) -> int | None:
         with self._lock:
@@ -1042,9 +1112,20 @@ setInterval(refreshFrame, 350);
 
 
 def create_web_server(state: BridgeState, host: str, port: int) -> ThreadingHTTPServer:
-    """Create the read-only HTTP server exposing the dashboard and JSON/RGB endpoints."""
+    """Create the hardened read-only HTTP server exposing the dashboard and JSON/RGB endpoints."""
+    allowed_subnets = state.config.web_allowed_subnets
+    auth_user = state.config.web_username
+    auth_pass = state.config.web_password
+    require_auth = bool(auth_user and auth_pass)
 
     class Handler(BaseHTTPRequestHandler):
+        def version_string(self) -> str:
+            return "BusyReBar"
+
+        def setup(self) -> None:
+            self.request.settimeout(5.0)
+            super().setup()
+
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
             return
 
@@ -1059,13 +1140,61 @@ def create_web_server(state: BridgeState, host: str, port: int) -> ThreadingHTTP
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(payload)))
             self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
+                "connect-src 'self'; img-src 'none'; frame-ancestors 'none'",
+            )
             if extra_headers:
                 for k, v in extra_headers.items():
                     self.send_header(k, v)
             self.end_headers()
             self.wfile.write(payload)
 
+        def _check_access(self) -> bool:
+            client_ip = self.client_address[0] if self.client_address else ""
+            if not is_client_ip_allowed(client_ip, allowed_subnets):
+                self._send_bytes(
+                    json.dumps({"error": "forbidden"}).encode("utf-8"),
+                    "application/json; charset=utf-8",
+                    status=HTTPStatus.FORBIDDEN,
+                )
+                return False
+
+            if require_auth:
+                header = self.headers.get("Authorization", "")
+                if not header.startswith("Basic "):
+                    self._send_bytes(
+                        json.dumps({"error": "authentication required"}).encode("utf-8"),
+                        "application/json; charset=utf-8",
+                        extra_headers={"WWW-Authenticate": 'Basic realm="Busy ReBar"'},
+                        status=HTTPStatus.UNAUTHORIZED,
+                    )
+                    return False
+                try:
+                    decoded = base64.b64decode(header[6:].strip()).decode("utf-8")
+                    user, password = decoded.split(":", 1)
+                except Exception:
+                    user, password = "", ""
+                user_ok = secrets.compare_digest(user, auth_user)
+                pass_ok = secrets.compare_digest(password, auth_pass)
+                if not (user_ok and pass_ok):
+                    self._send_bytes(
+                        json.dumps({"error": "invalid credentials"}).encode("utf-8"),
+                        "application/json; charset=utf-8",
+                        extra_headers={"WWW-Authenticate": 'Basic realm="Busy ReBar"'},
+                        status=HTTPStatus.UNAUTHORIZED,
+                    )
+                    return False
+            return True
+
         def do_GET(self) -> None:
+            if not self._check_access():
+                return
+
             parsed = urlparse(self.path)
             if parsed.path in ("/", "/index.html"):
                 self._send_bytes(
