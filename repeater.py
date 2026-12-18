@@ -169,6 +169,16 @@ def check_host_ping(host: str, timeout_s: int = 2) -> tuple[bool, float | None]:
     return True, latency_ms
 
 
+def detect_local_ip(target_host: str) -> str | None:
+    """Return the local source IP used to route toward target_host without sending packets."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect((target_host, 80))
+            return str(s.getsockname()[0])
+    except OSError:
+        return None
+
+
 def extract_brightness_from_ws_message(msg: Any) -> tuple[int, str] | None:
     """Extract (actual_brightness, mode) from a decoded /api/status/ws protobuf dict."""
     if not isinstance(msg, dict):
@@ -214,6 +224,7 @@ class BridgeState:
         self.config_path = config_path
         self._on_config_change = on_config_change
         self.started_at = time.time()
+        self.server_ip = detect_local_ip(config.busybar_ip) or detect_local_ip(config.panel_ip)
 
         self.panel_frame = _BLANK_PANEL_BYTES
         self.preview_frame = _BLANK_PANEL_BYTES
@@ -223,6 +234,7 @@ class BridgeState:
         self._frame_times: deque[float] = deque(maxlen=20)
 
         self.busybar_connected = False
+        self.busybar_latency_ms: float | None = None
         self.busybar_last_frame_at: float | None = None
         self.busybar_last_error: str | None = None
 
@@ -272,6 +284,7 @@ class BridgeState:
                     self.panel_last_error = None
                 if new_cfg.busybar_ip != old_cfg.busybar_ip:
                     self.busybar_connected = False
+                    self.busybar_latency_ms = None
                     self.busybar_last_error = None
                     self.sensor_brightness = None
                     self.sensor_updated_at = None
@@ -279,6 +292,11 @@ class BridgeState:
                     self.sensor_min_seen = None
                     self.sensor_max_seen = None
                     self.sensor_history.clear()
+                    self.server_ip = (
+                        detect_local_ip(new_cfg.busybar_ip)
+                        or detect_local_ip(new_cfg.panel_ip)
+                        or self.server_ip
+                    )
 
         if self._on_config_change is not None:
             self._on_config_change(old_cfg, new_cfg)
@@ -343,6 +361,10 @@ class BridgeState:
             self.panel_last_check_at = now
             if reachable:
                 self.panel_last_seen_at = now
+
+    def record_busybar_ping(self, latency_ms: float | None) -> None:
+        with self._lock:
+            self.busybar_latency_ms = latency_ms
 
     def _store_sensor_reading_unlocked(self, value: int, mode: str | None = None) -> None:
         clamped = int(clamp(value, 0, 100))
@@ -426,11 +448,17 @@ class BridgeState:
                 "timestamp": now,
                 "local_time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                 "uptime_s": round(now - self.started_at, 1),
+                "server_ip": self.server_ip,
                 "allow_config_edits": cfg.web_allow_config_edits,
                 "readonly": not cfg.web_allow_config_edits,
                 "config_version": self._config_version,
                 "busybar": {
                     "connected": self.busybar_connected,
+                    "latency_ms": (
+                        round(self.busybar_latency_ms, 2)
+                        if self.busybar_latency_ms is not None
+                        else None
+                    ),
                     "last_frame_age_s": (
                         round(now - self.busybar_last_frame_at, 2)
                         if self.busybar_last_frame_at is not None
@@ -677,6 +705,8 @@ class PanelMonitorThread(threading.Thread):
             cfg = self.state.get_config()
             reachable, latency_ms = check_host_ping(cfg.panel_ip)
             self.state.record_panel_ping(reachable, latency_ms)
+            _, bar_latency_ms = check_host_ping(cfg.busybar_ip)
+            self.state.record_busybar_ping(bar_latency_ms)
             _wait_until(self.stop_event, self.wake_event, cfg.panel_ping_interval)
 
 
@@ -696,7 +726,7 @@ def run_bridge(
 
     def _on_config_change(old_cfg: Config, new_cfg: Config) -> None:
         loop_wake.set()
-        if new_cfg.panel_ip != old_cfg.panel_ip:
+        if new_cfg.panel_ip != old_cfg.panel_ip or new_cfg.busybar_ip != old_cfg.busybar_ip:
             ping_wake.set()
         if sensor_mgr_holder:
             sensor_mgr_holder[0].sync(new_cfg)
