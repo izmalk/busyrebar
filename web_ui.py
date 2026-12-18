@@ -535,8 +535,8 @@ DASHBOARD_HTML = """<!doctype html>
           <div class="bezel">
             <canvas id="canvas-layout" width="512" height="256"></canvas>
           </div>
-          <div class="hint" style="text-align:center; margin-top:6px;">
-            Live 64x32 preview (full brightness) — save below to apply immediately.
+          <div class="hint" id="layout-preview-hint" style="text-align:center; margin-top:6px;">
+            Live unsaved preview (64x32) — updates instantly as you adjust settings; click Save &amp; Apply to push to the LED panel.
           </div>
         </div>
         <div class="form-grid">
@@ -785,6 +785,7 @@ let loadedVersion = -1;
 let lastServerConfig = null;
 let sessionAuthHeader = null;
 let lastFlowDotDur = 0;
+let lastSourceFrame = null;
 
 function $(id) { return document.getElementById(id); }
 
@@ -806,6 +807,7 @@ document.querySelectorAll(".main-tab").forEach(btn => {
     $(activeTab).classList.add("active");
     updateSaveBarVisibility();
     if (activeTab === "tab-overview") requestAnimationFrame(layoutFlowLines);
+    if (activeTab === "tab-layout") renderDraftLayoutPreview();
     refreshFrames();
   });
 });
@@ -973,8 +975,8 @@ function clearDirty() {
   $("dirty-badge").style.display = "none";
 }
 
-form.addEventListener("input", () => { updateConditionalFields(); markDirty(); });
-form.addEventListener("change", () => { updateConditionalFields(); markDirty(); });
+form.addEventListener("input", () => { updateConditionalFields(); markDirty(); renderDraftLayoutPreview(); });
+form.addEventListener("change", () => { updateConditionalFields(); markDirty(); renderDraftLayoutPreview(); });
 
 function setPill(el, kind, text) {
   el.innerHTML = `<span class="dot ${kind}"></span>${text}`;
@@ -1051,6 +1053,7 @@ function populateForm(settings) {
 
   updateConditionalFields();
   clearDirty();
+  renderDraftLayoutPreview();
 }
 
 function setFormEditable(editable) {
@@ -1366,6 +1369,95 @@ async function refreshStatus() {
   } catch (_) {}
 }
 
+function transformSourceBytesForDraft(srcBytes, srcW, srcH) {
+  const PANEL_W = 64, PANEL_H = 32;
+  const out = new Uint8Array(PANEL_W * PANEL_H * 3);
+  const enableCrop = $("l-crop-en").checked;
+  const offX = parseInt($("l-off-x").value, 10) || 0;
+  const offY = parseInt($("l-off-y").value, 10) || 0;
+  const hint = $("layout-preview-hint");
+
+  if (enableCrop) {
+    const cl = parseInt($("l-crop-l").value, 10) || 0;
+    const cr = parseInt($("l-crop-r").value, 10) || 0;
+    const ct = parseInt($("l-crop-t").value, 10) || 0;
+    const cb = parseInt($("l-crop-b").value, 10) || 0;
+    const tw = parseInt($("l-tw").value, 10) || 0;
+    const th = parseInt($("l-th").value, 10) || 0;
+    const cw = srcW - cl - cr;
+    const ch = srcH - ct - cb;
+
+    if (cl < 0 || cr < 0 || ct < 0 || cb < 0 || cw <= 0 || ch <= 0 || tw < 1 || tw > PANEL_W || th < 1 || th > PANEL_H) {
+      if (hint) {
+        hint.textContent = "Invalid crop or target size — adjust values so cropped area is > 0 and target fits 64x32.";
+        hint.style.color = "#ffa198";
+      }
+      return out;
+    }
+
+    for (let dy = 0; dy < th; dy++) {
+      const py = offY + dy;
+      if (py < 0 || py >= PANEL_H) continue;
+      const sy = ct + Math.min(ch - 1, Math.floor(((dy + 0.5) * ch) / th));
+      for (let dx = 0; dx < tw; dx++) {
+        const px = offX + dx;
+        if (px < 0 || px >= PANEL_W) continue;
+        const sx = cl + Math.min(cw - 1, Math.floor(((dx + 0.5) * cw) / tw));
+        const si = (sy * srcW + sx) * 3;
+        const di = (py * PANEL_W + px) * 3;
+        out[di] = srcBytes[si];
+        out[di + 1] = srcBytes[si + 1];
+        out[di + 2] = srcBytes[si + 2];
+      }
+    }
+  } else {
+    // Full-width bilinear scale (72x16 -> 64x14) placed at (offX, 9 + offY)
+    const tw = PANEL_W, th = 14;
+    for (let dy = 0; dy < th; dy++) {
+      const py = 9 + offY + dy;
+      if (py < 0 || py >= PANEL_H) continue;
+      const fy = Math.max(0, Math.min(srcH - 1, ((dy + 0.5) * srcH) / th - 0.5));
+      const y0 = Math.floor(fy);
+      const y1 = Math.min(srcH - 1, y0 + 1);
+      const wy = fy - y0;
+      for (let dx = 0; dx < tw; dx++) {
+        const px = offX + dx;
+        if (px < 0 || px >= PANEL_W) continue;
+        const fx = Math.max(0, Math.min(srcW - 1, ((dx + 0.5) * srcW) / tw - 0.5));
+        const x0 = Math.floor(fx);
+        const x1 = Math.min(srcW - 1, x0 + 1);
+        const wx = fx - x0;
+
+        const i00 = (y0 * srcW + x0) * 3;
+        const i10 = (y0 * srcW + x1) * 3;
+        const i01 = (y1 * srcW + x0) * 3;
+        const i11 = (y1 * srcW + x1) * 3;
+        const di = (py * PANEL_W + px) * 3;
+        for (let c = 0; c < 3; c++) {
+          const top = srcBytes[i00 + c] * (1 - wx) + srcBytes[i10 + c] * wx;
+          const bot = srcBytes[i01 + c] * (1 - wx) + srcBytes[i11 + c] * wx;
+          out[di + c] = Math.round(top * (1 - wy) + bot * wy);
+        }
+      }
+    }
+  }
+
+  if (hint) {
+    hint.textContent = dirty
+      ? "Live unsaved preview (64x32) — click Save & Apply below to push to the LED panel."
+      : "Live preview (64x32) — adjust any layout field to preview instantly before saving.";
+    hint.style.color = "";
+  }
+  return out;
+}
+
+function renderDraftLayoutPreview() {
+  if (!lastSourceFrame) return;
+  const { buf, w, h } = lastSourceFrame;
+  const transformed = transformSourceBytesForDraft(buf, w, h);
+  drawMatrix(layoutCanvas, layoutCtx, transformed, 64, 32, 8);
+}
+
 async function fetchFrameInto(mode, targetCanvas, targetCtx, pitch) {
   try {
     const res = await fetch(`/api/frame.rgb?mode=${mode}`, { cache: "no-store", credentials: "same-origin" });
@@ -1374,7 +1466,8 @@ async function fetchFrameInto(mode, targetCanvas, targetCtx, pitch) {
     const h = parseInt(res.headers.get("X-Height") || "32", 10);
     const buf = new Uint8Array(await res.arrayBuffer());
     if (buf.length === w * h * 3) {
-      drawMatrix(targetCanvas, targetCtx, buf, w, h, pitch);
+      if (mode === "source") lastSourceFrame = { buf, w, h };
+      if (targetCanvas && targetCtx) drawMatrix(targetCanvas, targetCtx, buf, w, h, pitch);
     }
   } catch (_) {}
 }
@@ -1386,7 +1479,8 @@ async function refreshFrames() {
       fetchFrameInto(panelViewMode, panelCanvas, panelCtx, 12),
     ]);
   } else if (activeTab === "tab-layout") {
-    await fetchFrameInto("preview", layoutCanvas, layoutCtx, 8);
+    await fetchFrameInto("source", null, null, 8);
+    renderDraftLayoutPreview();
   }
 }
 
