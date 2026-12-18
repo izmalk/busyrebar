@@ -37,9 +37,9 @@ Because 72 pixels are too wide to fit onto a 64-pixel display, `repeater.py` off
 1. **Full-Width Bilinear Scaling (Default):** Smoothly resizes the entire 72x16 image down to 64x14. It uses bilinear interpolation to ensure the thin vertical strokes of countdown numbers don't get distorted or dropped. Works OK-ish.
 2. **Inward Cropping:** Trims the left/right edges off the original image to make it fit, keeping the center pixels exactly 1-to-1.
 
-## 🖥️ Web Monitor
+## 🖥️ Web Monitor & Settings
 
-`repeater.py` serves a built-in, read-only dashboard at `http://<server>:8080` showing a live LED matrix preview, LED panel and BUSY Bar connection health, brightness telemetry, and active configuration (restricted to LAN subnets by default, with the API PIN hidden).
+`repeater.py` serves a built-in web dashboard at `http://<server>:8080` showing a live LED matrix preview, LED panel and BUSY Bar connection health, brightness telemetry, and live-editable settings saved to `config.yaml` (can be locked to read-only or disabled in `config.yaml`; restricted to LAN subnets by default with the API PIN kept in `.env`).
 
 ![Busy ReBar Web Dashboard](images/web_dashboard.png)
 
@@ -54,8 +54,8 @@ Because 72 pixels are too wide to fit onto a 64-pixel display, `repeater.py` off
 
 ### 2. The Bridge (Linux Host)
 
-1. Install requirements: `pip install Pillow requests busylib`
-2. Update `repeater.py` with your BUSY Bar's IP and API PIN.
+1. Install requirements: `pip install -r requirements.txt`
+2. Copy `config.example.yaml` to `config.yaml` (network/layout/brightness/web settings) and `.env.example` to `.env` (`BUSYBAR_TOKEN` and optional web password).
 3. Run the script: `python3 repeater.py`
 
 ## ⚙️ Configuration Reference
@@ -68,26 +68,25 @@ Found at the top of `main.py`:
 * `UDP_PORT`: Port to listen on (Default `4048`).
 * `STATIC_IP` / `SUBNET_MASK` / `GATEWAY` / `DNS_SERVER`: **Crucial for stability.** Static network configuration for the receiver. `STATIC_IP` must match `PANEL_IP` in `repeater.py` (Default `192.168.1.3`). This bypasses router DHCP assignment delays. Alternatively, make sure to setup Static DHCP on your router.
 
-### Linux Bridge Config (`repeater.py` / `.env`)
+### Linux Bridge Config (`config.yaml` + `.env`)
 
-Defaults live at the top of `repeater.py` and can be overridden via environment variables or a `.env` file placed next to `repeater.py` (see `.env.example`):
+Configuration is split into two files next to `repeater.py`:
 
-* **Network Setup:**
-  * `BUSYBAR_IP` & `BUSYBAR_TOKEN`: The local IP and HTTP API PIN of your source BUSY Bar.
-  * `PANEL_IP` & `PANEL_PORT`: The Static IP you assigned to your Interstate 75 W.
-* **Scaling & Cropping:**
-  * `ENABLE_CROP`: Set to `False` to smoothly scale the full screen. Set to `True` to crop the edges.
-  * `CROP_LEFT` / `CROP_RIGHT` / `CROP_TOP` / `CROP_BOTTOM`: If `ENABLE_CROP` is `True`, these define how many pixels to slice inwards from each edge (e.g., `4` on left and right trims a 72px wide image down to 64px).
-  * `OFFSET_X` / `OFFSET_Y`: Fine-tune the horizontal and vertical placement of the final image on the 64x32 black canvas.
-* **Brightness Modes:**
-  * `BRIGHTNESS_MODE`: `"manual"` (fixed `MANUAL_BRIGHTNESS`), `"auto"` (follows the BUSY Bar's ambient light sensor via `/api/status/ws` `actual_brightness`), or `"schedule"` (day/evening schedule).
-  * **Auto Sensitivity:** `AUTO_BRIGHTNESS_MIN` / `AUTO_BRIGHTNESS_MAX` set the LED panel's low and high output limits (`0.0`–`1.0`); `AUTO_SENSOR_MIN` / `AUTO_SENSOR_MAX` (`0`–`100`) and `AUTO_BRIGHTNESS_GAMMA` tune how aggressively the panel responds to sensor changes.
-  * **Off Schedule (all modes):** `OFF_SCHEDULE_ENABLED`, `OFF_START_HOUR`, and `OFF_END_HOUR` turn the panel fully off during quiet/overnight hours—even in `auto` and `manual` modes.
-* **Read-Only Web Dashboard:**
-  * `WEB_ENABLED` (`True`), `WEB_HOST` (`0.0.0.0` or your server's LAN IP), `WEB_PORT` (`8080`), `PANEL_PING_INTERVAL` (`10`s).
-  * **LAN Security:** `WEB_ALLOWED_SUBNETS` restricts access by CIDR (private/LAN subnets only by default); optional HTTP Basic Auth via `WEB_USERNAME` & `WEB_PASSWORD`; responses include CSP/`X-Frame-Options`/`nosniff` headers and redact the API PIN from status/errors. If `ufw` is enabled on the server, scope the firewall rule to your LAN subnet (e.g., `sudo ufw allow from <LAN_CIDR> to any port 8080 proto tcp`).
-  * Open `http://<server>:8080` to view LED controller reachability (ICMP ping + UDP stats), BUSY Bar connection status, a live LED matrix visualization (`Panel Output`, `Full-Brightness Preview`, and `Busy Bar Source`), brightness telemetry, and read-only configuration (API PIN masked).
-  * Exposes JSON `/api/status` and binary `/api/frame.rgb?mode=panel|preview|source`.
+* **`config.yaml`** *(see `config.example.yaml`)* — shareable, non-secret settings (automatically updated atomically when saving from the web UI):
+  * `network`: `busybar_ip`, `panel_ip`, `panel_port`, `poll_interval`, `dry_run`.
+  * `layout`: `enable_crop`, `crop_left`/`crop_right`/`crop_top`/`crop_bottom`, `target_w`/`target_h`, `offset_x`/`offset_y`.
+  * `brightness`: `mode` (`manual`, `auto`, or `schedule`), `manual`, `auto` (`min`, `max`, `sensor_min`, `sensor_max`, `gamma`), `off_schedule` (`enabled`, `start_hour`, `end_hour` — applies across all modes), and `schedule` (`evening_start_hour`, `evening_brightness`, `day_brightness`).
+  * `web` *(non-editable via HTTP to prevent lockout)*:
+    * `enabled`: `true` / `false` (disable the entire web server).
+    * `allow_config_edits`: `true` / `false` (disable only writes to make the dashboard strictly read-only).
+    * `auth_scope`: `none`, `write` (require Basic Auth only to save config), or `all` (require Basic Auth for the entire dashboard).
+    * `host`, `port`, `allowed_subnets` (CIDR allowlist), `panel_ping_interval`.
+* **`.env`** *(see `.env.example`, `chmod 600`)* — secrets only:
+  * `BUSYBAR_TOKEN`: Your BUSY Bar HTTP API PIN.
+  * `WEB_USERNAME` & `WEB_PASSWORD`: Optional HTTP Basic Auth credentials (required when `web.auth_scope` is `write` or `all`).
+  * `CONFIG_PATH`: Optional custom path to `config.yaml`.
+
+> Web API endpoints: `GET /api/status`, `GET/POST /api/config` (CSRF-protected JSON, applied live without restart), and `GET /api/frame.rgb?mode=panel|preview|source`. If `ufw` is enabled, scope access to your LAN subnet (e.g., `sudo ufw allow from <LAN_CIDR> to any port 8080 proto tcp`).
 
 ## 🔄 Autostart & Updating
 
@@ -96,8 +95,10 @@ Defaults live at the top of `repeater.py` and can be overridden via environment 
 1. Create a virtual environment and install dependencies:
    ```bash
    python3 -m venv ~/busybar-repeater
-   ~/busybar-repeater/bin/pip install Pillow busylib
-   cp repeater.py ~/busybar-repeater/repeater.py
+   ~/busybar-repeater/bin/pip install -r requirements.txt
+   cp repeater.py config_store.py web_ui.py ~/busybar-repeater/
+   cp config.example.yaml ~/busybar-repeater/config.yaml
+   cp .env.example ~/busybar-repeater/.env && chmod 600 ~/busybar-repeater/.env
    ```
 2. Create `~/.config/systemd/user/busybar-repeater.service`:
    ```ini
@@ -127,18 +128,17 @@ Defaults live at the top of `repeater.py` and can be overridden via environment 
 
 > Moving the bridge to a different Linux host requires no changes on the LED controller—it listens on `0.0.0.0:4048` and accepts frames from any sender on the LAN.
 
-### Updating the Server Bridge (`repeater.py`)
+### Updating the Server Bridge
 
-1. Edit `repeater.py` (keeping your local IPs and API PIN intact).
-2. Deploy to the server:
+1. Deploy the updated Python modules (leaving `config.yaml` and `.env` untouched on the server):
    ```bash
-   scp repeater.py <server>:~/busybar-repeater/repeater.py
+   scp repeater.py config_store.py web_ui.py <server>:~/busybar-repeater/
    ```
-3. *(If dependencies changed)* Install new packages into the venv:
+2. *(If dependencies changed)* Install new packages into the venv:
    ```bash
    ssh <server> '~/busybar-repeater/bin/pip install <package>'
    ```
-4. Restart the service and check logs:
+3. Restart the service and check logs:
    ```bash
    ssh <server> 'systemctl --user restart busybar-repeater.service && journalctl --user -u busybar-repeater.service -n 20'
    ```
